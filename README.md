@@ -37,7 +37,7 @@ A chat model sub-node. Connect it to the **Chat Model** input of an AI Agent or 
 
 | Setting | What it does |
 |---|---|
-| Model | The model, or a Router (`@workspace/router`), that answers. The list shows only the text models your workspace policy allows. `auto` uses your workspace's default Router. |
+| Model | The model, or a Router (`@workspace/router`), that answers. **From List** shows only the text models your workspace policy allows, and you can search it; **ID** takes any id. `auto` (the default) uses your workspace's default Router. |
 | Sampling Temperature, Top P, Frequency Penalty, Presence Penalty | Passed to the model as usual. |
 | Maximum Number of Tokens | `-1` leaves it to the model. |
 | Reasoning Effort | For models that reason. "Model Default" sends nothing. |

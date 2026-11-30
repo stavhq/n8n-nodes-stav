@@ -1,5 +1,12 @@
-import type { INodeType, INodeTypeDescription, ISupplyDataFunctions } from 'n8n-workflow';
-import { NodeConnectionTypes } from 'n8n-workflow';
+import type {
+	ILoadOptionsFunctions,
+	INode,
+	INodeListSearchResult,
+	INodeType,
+	INodeTypeDescription,
+	ISupplyDataFunctions,
+} from 'n8n-workflow';
+import { NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 import { supplyModel } from '@n8n/ai-node-sdk';
 
 type ModelOptions = {
@@ -15,15 +22,31 @@ type ModelOptions = {
 	topP?: number;
 };
 
+/** The credential's Base URL without trailing slashes, so the model list and the
+ *  chat calls go to the same paths. An empty one is refused: the OpenAI client
+ *  would otherwise fall back to api.openai.com and send the Stav key there. */
+function requireBaseUrl(node: INode, url: unknown): string {
+	const baseUrl = String(url ?? '').trim().replace(/\/+$/, '');
+	if (!baseUrl) {
+		throw new NodeOperationError(
+			node,
+			'The Stav API credential has no Base URL',
+			{ description: "Set 'Base URL' in the credential, normally https://api.stav.ai/v1" },
+		);
+	}
+	return baseUrl;
+}
+
 export class LmChatStav implements INodeType {
 	description: INodeTypeDescription = {
 		displayName: 'Stav Chat Model',
 		name: 'lmChatStav',
 		icon: { light: 'file:../../icons/stav.svg', dark: 'file:../../icons/stav.dark.svg' },
 		group: ['transform'],
-		version: [1],
+		version: [1, 1.1],
+		defaultVersion: 1.1,
 		description: 'Chat models through Stav, the EU-sovereign AI gateway',
-		subtitle: '={{$parameter.model}}',
+		subtitle: '={{ typeof $parameter.model === "string" ? $parameter.model : ($parameter.model?.cachedResultName || $parameter.model?.value || "") }}',
 		defaults: {
 			name: 'Stav Chat Model',
 		},
@@ -53,8 +76,7 @@ export class LmChatStav implements INodeType {
 			},
 		],
 		requestDefaults: {
-			ignoreHttpStatusErrors: true,
-			baseURL: '={{ $credentials?.url }}',
+			baseURL: '={{ String($credentials?.url ?? "").trim().replace(/\\/+$/, "") }}',
 		},
 		properties: [
 			{
@@ -112,6 +134,43 @@ export class LmChatStav implements INodeType {
 					},
 				},
 				default: 'auto',
+				displayOptions: {
+					show: {
+						'@version': [1],
+					},
+				},
+			},
+			{
+				displayName: 'Model',
+				name: 'model',
+				type: 'resourceLocator',
+				default: { mode: 'list', value: 'auto' },
+				required: true,
+				description:
+					'The model, or Router, that answers. The list shows only what your workspace policy allows. "auto" uses your default Router.',
+				modes: [
+					{
+						displayName: 'From List',
+						name: 'list',
+						type: 'list',
+						placeholder: 'Select a model...',
+						typeOptions: {
+							searchListMethod: 'searchModels',
+							searchable: true,
+						},
+					},
+					{
+						displayName: 'ID',
+						name: 'id',
+						type: 'string',
+						placeholder: 'e.g. deepseek-ai/deepseek-v4-1-flash',
+					},
+				],
+				displayOptions: {
+					show: {
+						'@version': [{ _cnd: { gte: 1.1 } }],
+					},
+				},
 			},
 			{
 				displayName: 'Options',
@@ -218,7 +277,7 @@ export class LmChatStav implements INodeType {
 						displayName: 'X-Stav-Tags',
 						name: 'stavTags',
 						default: '',
-						placeholder: 'tier=free, feature=summarise',
+						placeholder: 'e.g. tier=free, feature=summarise',
 						description:
 							'Name=value pairs sent in the X-Stav-Tags header, for a Decision Router that sorts traffic on them. Any caller can send any value, so never use them as a control.',
 						type: 'string',
@@ -228,9 +287,52 @@ export class LmChatStav implements INodeType {
 		],
 	};
 
+	methods = {
+		listSearch: {
+			async searchModels(
+				this: ILoadOptionsFunctions,
+				filter?: string,
+			): Promise<INodeListSearchResult> {
+				const credentials = await this.getCredentials('stavApi');
+				const baseUrl = requireBaseUrl(this.getNode(), credentials.url);
+				const response = (await this.helpers.httpRequestWithAuthentication.call(this, 'stavApi', {
+					method: 'GET',
+					url: `${baseUrl}/models`,
+					qs: { output_modalities: 'text' },
+					json: true,
+				})) as { data?: Array<{ id: string; name?: string }> };
+				const needle = filter?.trim().toLowerCase();
+				const rank = (id: string) => (id === 'auto' ? 0 : id.startsWith('@') ? 1 : 2);
+				const results = (response.data ?? [])
+					.map((model) => ({
+						name:
+							model.name && !model.name.includes(model.id)
+								? `${model.name} (${model.id})`
+								: model.name || model.id,
+						value: model.id,
+					}))
+					.filter(
+						(item) =>
+							!needle ||
+							item.value.toLowerCase().includes(needle) ||
+							item.name.toLowerCase().includes(needle),
+					)
+					// auto first, then the workspace's Routers, then the models in the gateway's order.
+					.map((item, index) => ({ item, index }))
+					.sort((x, y) => rank(x.item.value) - rank(y.item.value) || x.index - y.index)
+					.map(({ item }) => item);
+				return { results };
+			},
+		},
+	};
+
 	async supplyData(this: ISupplyDataFunctions, itemIndex: number) {
 		const credentials = await this.getCredentials('stavApi');
-		const modelName = this.getNodeParameter('model', itemIndex) as string;
+		// v1 stores the model as a string; v1.1 as a resource locator.
+		const modelName =
+			this.getNode().typeVersion >= 1.1
+				? (this.getNodeParameter('model', itemIndex, '', { extractValue: true }) as string).trim()
+				: (this.getNodeParameter('model', itemIndex) as string).trim();
 		const options = this.getNodeParameter('options', itemIndex, {}) as ModelOptions;
 
 		const stavTags = options.stavTags?.trim();
@@ -241,7 +343,7 @@ export class LmChatStav implements INodeType {
 
 		return supplyModel(this, {
 			type: 'openai',
-			baseUrl: credentials.url as string,
+			baseUrl: requireBaseUrl(this.getNode(), credentials.url),
 			apiKey: credentials.apiKey as string,
 			model: modelName,
 			temperature: options.temperature,

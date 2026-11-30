@@ -31,6 +31,7 @@ export class StavApi implements ICredentialType {
 			displayName: 'Base URL',
 			name: 'url',
 			type: 'string',
+			required: true,
 			default: 'https://api.stav.ai/v1',
 			description:
 				'The Stav gateway URL. Change it only if you send requests through a proxy of your own.',
@@ -39,7 +40,7 @@ export class StavApi implements ICredentialType {
 
 	test: ICredentialTestRequest = {
 		request: {
-			baseURL: '={{$credentials?.url}}',
+			baseURL: '={{ String($credentials?.url ?? "").trim().replace(/\\/+$/, "") }}',
 			url: '/models',
 		},
 	};
